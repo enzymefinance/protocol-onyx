@@ -23,7 +23,8 @@ help:
 	@echo ""
 	@echo "Verification:"
 	@echo "  Etherscan v2:  mainnet, arbitrum, avalanche, base, bnb_smart_chain, ethereum_sepolia"
-	@echo "  Blockscout:    mega_eth, plume, rayls (no API key required)"
+	@echo "  Blockscout:    mega_eth, rayls (no API key required)"
+	@echo "  Sourcify:      plume (Conduit, no API key required)"
 	@echo ""
 	@echo "Default keystore: <chain>-deployer (override with ACCOUNT=...)"
 	@echo "Constructor args: optional deploy/<CONTRACT>/.args.<chain>.txt"
@@ -140,7 +141,7 @@ _deploy-one:
 	  bnb_smart_chain)  verify_flags="--verify";                                                                                            explorer="https://bscscan.com" ;; \
 	  ethereum_sepolia) verify_flags="--verify";                                                                                            explorer="https://sepolia.etherscan.io" ;; \
 	  mega_eth)         verify_flags="--verify --verifier blockscout --verifier-url https://megaeth.blockscout.com/api/";                   explorer="https://megaeth.blockscout.com" ;; \
-	  plume)            verify_flags="--verify --verifier blockscout --verifier-url https://explorer-plume-mainnet-1.t.conduit.xyz/api/";   explorer="https://explorer.plume.org" ;; \
+	  plume)            verify_flags="--verify --verifier sourcify --verifier-url https://contracts.conduit.xyz";                           explorer="https://explorer.plume.org" ;; \
 	  rayls)            verify_flags="--verify --verifier blockscout --verifier-url https://explorer.rayls.com/api/";                       explorer="https://explorer.rayls.com"; build_flags="--evm-version cancun" ;; \
 	  *) echo "internal error: unknown network $$net" >&2; exit 1 ;; \
 	esac; \
@@ -158,7 +159,7 @@ _deploy-one:
 	logfile="deploy/logs/log.$$net.txt"; \
 	tmpout="$$(mktemp)"; \
 	set -o pipefail; \
-	if forge create \
+	forge create \
 	    --rpc-url $$net \
 	    --account $$account \
 	    $$pw_flag \
@@ -168,11 +169,15 @@ _deploy-one:
 	    $$args_flag \
 	    $$build_flags \
 	    $$verify_flags \
-	    $(CONTRACT) 2>&1 | tee "$$tmpout"; then \
-	  addr=$$(grep -E '^Deployed to:' "$$tmpout" | awk '{print $$NF}' | tail -n1); \
-	  txh=$$(grep -E '^Transaction hash:' "$$tmpout" | awk '{print $$NF}' | tail -n1); \
+	    $(CONTRACT) 2>&1 | tee "$$tmpout"; \
+	rc=$$?; \
+	addr=$$(grep -E '^Deployed to:' "$$tmpout" | awk '{print $$NF}' | tail -n1); \
+	txh=$$(grep -E '^Transaction hash:' "$$tmpout" | awk '{print $$NF}' | tail -n1); \
+	rm -f "$$tmpout"; \
+	if [ -n "$$addr" ]; then \
 	  echo "$$(date -u +%FT%TZ) $(CONTRACT) $$explorer/address/$$addr $$explorer/tx/$$txh" >> "$$logfile"; \
-	  rm -f "$$tmpout"; \
-	else \
-	  rc=$$?; rm -f "$$tmpout"; exit $$rc; \
-	fi
+	  if [ $$rc -ne 0 ]; then \
+	    echo "WARNING: $(CONTRACT) deployed to $$addr but verification failed; logged to $$logfile, verify manually with forge verify-contract"; \
+	  fi; \
+	fi; \
+	exit $$rc
