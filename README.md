@@ -34,6 +34,17 @@ forge build
 forge test
 ```
 
+### Invariant tests
+
+Stateful fuzz tests in `test/invariants/` check properties that must always hold (shares supply, access control, asset custody, issuance queues, fees). Every property has an ID (e.g. `SUP-1`) that appears in the failure message when it breaks. The full list is in [test/invariants/Invariants.md](test/invariants/Invariants.md).
+
+```
+forge test --match-path 'test/invariants/*'
+```
+
+- Deeper run (as in CI): prefix with `FOUNDRY_PROFILE=ci` (256 runs, depth 200 vs. 64/100 by default).
+- Check that `Invariants.md` and the code list the same IDs: `test/invariants/check-invariant-ids.sh`.
+
 ### Utility Scripts
 
 Utility scripts can be found in the `scripts/` folder.

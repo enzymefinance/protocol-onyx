@@ -43,6 +43,11 @@ jobs:
           forge fmt --check
         id: fmt
 
+      - name: Check invariant IDs
+        run: |
+          ./test/invariants/check-invariant-ids.sh
+        id: invariant-ids
+
       - name: Run Forge build
         run: |
           forge build --sizes --build-info --skip './test/**'
@@ -57,5 +62,10 @@ jobs:
 
       - name: Run Forge tests
         run: |
-          forge test -vvv
+          forge test -vvv --no-match-path 'test/invariants/**'
         id: test
+
+      - name: Run invariant tests
+        run: |
+          forge test -vvv --match-path 'test/invariants/**'
+        id: invariant-test
