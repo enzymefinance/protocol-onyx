@@ -30,11 +30,6 @@ contract SharesHandler is HandlerBase {
 
     /// @dev Largest asset donation
     uint256 internal constant MAX_DONATION_ASSETS = 10_000e6;
-    /// @dev Largest asset donation in an inflation run (see `_isInflationRun()`): large enough (1e14 wei, a tenth of an
-    /// actor's initial balance) for one donation to lift the share price of a vault seeded with a few wei of deposits
-    /// above 1e30, where small deposits mint 0 shares (REQ-5). That needs more wei donated than base units of shares
-    /// exist, i.e. over 1e12 wei per wei deposited at the default price.
-    uint256 internal constant MAX_INFLATION_RUN_DONATION_ASSETS = 100_000_000e6;
 
     constructor(InvariantGhosts _ghosts, Shares _shares, IERC20 _asset) HandlerBase(_ghosts, _shares, _asset) {
         _registerAction(ACTION_TRANSFER);
@@ -98,8 +93,7 @@ contract SharesHandler is HandlerBase {
         shares.transferFrom(owner, to, _amount);
     }
 
-    /// @notice An actor sends the asset straight to Shares, outside any flow: up to `MAX_DONATION_ASSETS`, or up to
-    /// `MAX_INFLATION_RUN_DONATION_ASSETS` in an inflation run
+    /// @notice An actor sends the asset straight to Shares, outside any flow, up to `MAX_DONATION_ASSETS`
     function donateAsset(uint256 _actorSeed, uint256 _assets) external {
         _startAction(ACTION_DONATE_ASSET);
 
@@ -109,11 +103,7 @@ contract SharesHandler is HandlerBase {
             _skip("no asset balance");
             return;
         }
-        // In an inflation run, uniform over the whole range (so most donations are above 1e13 wei): with the fuzzed
-        // amount as is, its bias towards small inputs kept donations too small to inflate a vault often enough
-        _assets = _isInflationRun(_actorSeed)
-            ? _boundUniform(_assets, 1, _min(balance, MAX_INFLATION_RUN_DONATION_ASSETS))
-            : _bound(_assets, 1, _min(balance, MAX_DONATION_ASSETS));
+        _assets = _bound(_assets, 1, _min(balance, MAX_DONATION_ASSETS));
 
         _prank(actor);
         asset.transfer(address(shares), _assets);

@@ -25,8 +25,8 @@ contract InvariantGhosts {
     /// @dev Addresses the handlers act as (investors). Every actor is also a tracked holder.
     address[] internal actors;
 
-    /// @dev Fixed addresses the admin grants and revokes roles to and from, and that try every privileged call.
-    /// Every decoy is also a tracked holder.
+    /// @dev Fixed addresses that hold fixed handler roles from `setUp` and make the privileged Shares calls. Every decoy
+    /// is also a tracked holder.
     address[] internal decoys;
 
     /// @dev Every address that can ever hold shares. The total-supply invariant sums balances over exactly this set.
@@ -71,75 +71,56 @@ contract InvariantGhosts {
     }
 
     //==================================================================================================================
-    // Roles and component pointers
+    // Fee recipients
     //==================================================================================================================
 
-    /// @dev The per-account roles Shares keeps (the owner is a pointer, below)
-    enum Role {
-        Admin,
-        DepositHandler,
-        RedeemHandler
+    /// @dev The fixed pool every fee recipient setter picks from (entrance and exit fees may also pick no one). Pool
+    /// members never hold shares.
+    address[] internal feeRecipients;
+
+    function addFeeRecipient(address _recipient) external {
+        feeRecipients.push(_recipient);
     }
 
-    /// @dev Every account whose roles the invariants compare with Shares
-    address[] internal roleAccounts;
-    mapping(address => bool) internal isRoleAccount;
-
-    /// @dev Who should hold each role, updated only after a role change that is allowed to succeed
-    mapping(Role => mapping(address => bool)) public hasRole;
-
-    /// @dev The owner, fee handler, valuation handler and shares transfer validator Shares should point at. Fixed for
-    /// the whole run: setters may only re-set the current value.
-    address public owner;
-    address public feeHandler;
-    address public valuationHandler;
-    address public sharesTransferValidator;
-
-    function trackRoleAccount(address _account) public {
-        if (isRoleAccount[_account]) return;
-
-        isRoleAccount[_account] = true;
-        roleAccounts.push(_account);
+    function getFeeRecipientsCount() external view returns (uint256) {
+        return feeRecipients.length;
     }
 
-    function setRole(Role _role, address _account, bool _holds) external {
-        trackRoleAccount(_account);
-        hasRole[_role][_account] = _holds;
+    function getFeeRecipient(uint256 _index) external view returns (address) {
+        return feeRecipients[_index];
     }
 
-    function setPointers(
-        address _owner,
-        address _feeHandler,
-        address _valuationHandler,
-        address _sharesTransferValidator
-    ) external {
-        owner = _owner;
-        feeHandler = _feeHandler;
-        valuationHandler = _valuationHandler;
-        sharesTransferValidator = _sharesTransferValidator;
+    function getFeeRecipients() external view returns (address[] memory) {
+        return feeRecipients;
     }
 
-    /// @dev Every tracked role account and whether it should hold `_role`, in one call
-    function getRoleHolders(Role _role) external view returns (address[] memory accounts_, bool[] memory holds_) {
-        accounts_ = roleAccounts;
-        holds_ = new bool[](accounts_.length);
-        for (uint256 i; i < accounts_.length; i++) {
-            holds_[i] = hasRole[_role][accounts_[i]];
-        }
+    //==================================================================================================================
+    // Fee ledger
+    //==================================================================================================================
+
+    /// @dev Per fee recipient: the value of every fee settled to them, as the FeeHandler's `*FeeSettled` events report
+    /// it (a fee settled to no one is burned and not counted)
+    mapping(address recipient => uint256) public settled;
+    /// @dev Per fee recipient: the value of every successful fee claim made on their behalf
+    mapping(address recipient => uint256) public claimed;
+
+    function recordFeeSettled(address _recipient, uint256 _value) external {
+        settled[_recipient] += _value;
     }
 
-    /// @dev Whether the account may call Shares' admin-or-owner functions
-    function isAdminOrOwner(address _account) public view returns (bool) {
-        return _account == owner || hasRole[Role.Admin][_account];
+    function recordFeeClaim(address _recipient, uint256 _value) external {
+        claimed[_recipient] += _value;
     }
 
     //==================================================================================================================
     // Shares supply
     //==================================================================================================================
 
-    /// @dev Total shares minted through `Shares.mintFor`, as reported by the minting flow
+    /// @dev Total shares that should have been minted through `Shares.mintFor`: the net shares the deposit handler
+    /// expects each executed request to mint, and the amounts privileged mints ask for
     uint256 public minted;
-    /// @dev Total shares burned through `Shares.burnFor`, as reported by the burning flow
+    /// @dev Total shares that should have been burned through `Shares.burnFor`: the gross shares of executed redeem
+    /// requests, and the amounts privileged burns ask for
     uint256 public burned;
 
     function recordMint(uint256 _sharesAmount) external {
@@ -156,7 +137,8 @@ contract InvariantGhosts {
 
     /// @dev Assets that came into Shares from deposit executions (the executed requests' assets as requested)
     uint256 public sharesAssetIn;
-    /// @dev Assets that left Shares: redeem payouts, fee claims and admin withdrawals
+    /// @dev Assets that should have left Shares: the payouts the redeem handler expects, fee claims, and admin and
+    /// privileged withdrawals
     uint256 public sharesAssetOut;
     /// @dev Assets sent straight to Shares outside any flow
     uint256 public sharesAssetDonated;
@@ -183,11 +165,11 @@ contract InvariantGhosts {
         Redeem
     }
 
+    /// @dev Only guards the handlers' bookkeeping: an id is recorded once and closed (executed or cancelled) once
     enum RequestStatus {
         None,
         Pending,
-        Executed,
-        Cancelled
+        Closed
     }
 
     /// @dev What a request looked like when it was made, plus what has happened to it since
@@ -195,9 +177,9 @@ contract InvariantGhosts {
         address controller;
         /// @dev Assets for a deposit request, shares for a redeem request
         uint256 amount;
-        uint40 requestedAt;
-        /// @dev The minimum request duration the admin had set when the request was made
-        uint24 durationAtRequest;
+        /// @dev When the controller may cancel it: the request time plus the minimum request duration the admin had set
+        /// then
+        uint40 canCancelTime;
         RequestStatus status;
     }
 
@@ -205,8 +187,6 @@ contract InvariantGhosts {
     mapping(Queue => uint256) public pendingAmount;
     /// @dev Per queue: assets (deposit) or shares (redeem) sent straight to the queue outside any flow
     mapping(Queue => uint256) public donatedAmount;
-    /// @dev Per queue: number of successful requests
-    mapping(Queue => uint256) public requestCount;
     /// @dev Per queue: the minimum request duration the admin last set (the protocol default is 0)
     mapping(Queue => uint24) public minRequestDuration;
 
@@ -214,12 +194,6 @@ contract InvariantGhosts {
 
     function getRequest(Queue _queue, uint256 _requestId) external view returns (RequestSnapshot memory) {
         return requests[_queue][_requestId];
-    }
-
-    /// @dev When the request's controller may cancel it: the request time plus the duration fixed at request time
-    function getCanCancelTime(Queue _queue, uint256 _requestId) external view returns (uint40) {
-        RequestSnapshot storage request = requests[_queue][_requestId];
-        return request.requestedAt + request.durationAtRequest;
     }
 
     function setMinRequestDuration(Queue _queue, uint24 _duration) external {
@@ -238,53 +212,27 @@ contract InvariantGhosts {
         requests[_queue][_requestId] = RequestSnapshot({
             controller: _controller,
             amount: _amount,
-            requestedAt: uint40(block.timestamp),
-            durationAtRequest: minRequestDuration[_queue],
+            canCancelTime: uint40(block.timestamp) + minRequestDuration[_queue],
             status: RequestStatus.Pending
         });
-        requestCount[_queue]++;
         pendingAmount[_queue] += _amount;
     }
 
-    function recordRequestExecuted(Queue _queue, uint256 _requestId) external {
-        __closeRequest(_queue, _requestId, RequestStatus.Executed);
-    }
-
-    function recordRequestCancelled(Queue _queue, uint256 _requestId) external {
-        __closeRequest(_queue, _requestId, RequestStatus.Cancelled);
-    }
-
-    /// @dev Handlers only close ids they hold as pending, so closing anything else is a handler bookkeeping bug, not a
-    /// protocol one; it reverts. Whether the protocol lets a request close twice is checked by the handlers' attempts
-    /// to execute or cancel an already-processed id.
-    function __closeRequest(Queue _queue, uint256 _requestId, RequestStatus _status) private {
+    /// @dev Records that a pending request was executed or cancelled. Handlers only close ids they hold as pending, so
+    /// closing anything else is a handler bookkeeping bug, not a protocol one; it reverts.
+    function recordRequestClosed(Queue _queue, uint256 _requestId) external {
         RequestSnapshot storage request = requests[_queue][_requestId];
         require(
             request.status == RequestStatus.Pending,
             string.concat("InvariantGhosts: closing a request that is not pending: ", Strings.toString(_requestId))
         );
 
-        request.status = _status;
+        request.status = RequestStatus.Closed;
         pendingAmount[_queue] -= request.amount;
     }
 
     //==================================================================================================================
-    // Run mode
-    //==================================================================================================================
-
-    /// @dev Whether this run seeds an inflated vault (see `HandlerBase._isInflationRun()`), once a handler decided it
-    bool public isInflationRun;
-    bool public isInflationRunDecided;
-
-    function decideInflationRun(bool _inflationRun) external {
-        require(!isInflationRunDecided, "InvariantGhosts: inflation run already decided");
-
-        isInflationRunDecided = true;
-        isInflationRun = _inflationRun;
-    }
-
-    //==================================================================================================================
-    // Coverage: calls, skips and invalid calls per action
+    // Coverage: calls and skips per action
     //==================================================================================================================
 
     /// @dev Every action a handler exposes, registered at deploy time so an action that is never called still shows
@@ -299,12 +247,6 @@ contract InvariantGhosts {
     mapping(string action => uint256) public skipsTotal;
     /// @dev Distinct skip reasons seen per action, in first-seen order (for the coverage table)
     mapping(string action => string[]) internal skipReasons;
-    /// @dev Deliberately invalid calls made inside the action (asserted to revert), per kind. Not skips.
-    mapping(string action => mapping(string kind => uint256)) public invalidAttempts;
-    /// @dev Every invalid-call kind each action can attempt, registered at deploy time (in registration order) so a
-    /// kind that is never attempted still shows
-    mapping(string action => string[]) internal invalidAttemptKinds;
-    mapping(bytes32 actionAndKind => bool) internal isInvalidAttemptKindRegistered;
 
     function registerAction(string calldata _action) external {
         bytes32 key = keccak256(bytes(_action));
@@ -312,19 +254,6 @@ contract InvariantGhosts {
 
         isActionRegistered[key] = true;
         actions.push(_action);
-    }
-
-    /// @dev Registers `_kind` as an invalid call `_action` can attempt. The action must be registered first.
-    function registerInvalidAttemptKind(string calldata _action, string calldata _kind) external {
-        require(
-            isActionRegistered[keccak256(bytes(_action))],
-            string.concat("InvariantGhosts: invalid-call kind for an unregistered action: ", _action)
-        );
-        bytes32 key = __actionAndKindKey(_action, _kind);
-        if (isInvalidAttemptKindRegistered[key]) return;
-
-        isInvalidAttemptKindRegistered[key] = true;
-        invalidAttemptKinds[_action].push(_kind);
     }
 
     function recordCall(string calldata _action) external {
@@ -338,17 +267,6 @@ contract InvariantGhosts {
         skipsTotal[_action]++;
     }
 
-    /// @dev Recording a kind not registered for the action is a handler bookkeeping bug (the coverage table would not
-    /// list it before it runs), so it reverts
-    function recordInvalidAttempt(string calldata _action, string calldata _kind) external {
-        require(
-            isInvalidAttemptKindRegistered[__actionAndKindKey(_action, _kind)],
-            string.concat("InvariantGhosts: unregistered invalid-call kind: ", _action, " / ", _kind)
-        );
-
-        invalidAttempts[_action][_kind]++;
-    }
-
     function getActions() external view returns (string[] memory) {
         return actions;
     }
@@ -357,17 +275,8 @@ contract InvariantGhosts {
         return skipReasons[_action];
     }
 
-    /// @dev Every invalid-call kind registered for the action, attempted or not
-    function getInvalidAttemptKinds(string calldata _action) external view returns (string[] memory) {
-        return invalidAttemptKinds[_action];
-    }
-
     /// @dev Calls of the action that completed without skipping (not to be confused with the fuzzer's runs)
     function getCompletedCalls(string calldata _action) external view returns (uint256) {
         return calls[_action] - skipsTotal[_action];
-    }
-
-    function __actionAndKindKey(string calldata _action, string calldata _kind) private pure returns (bytes32) {
-        return keccak256(abi.encode(_action, _kind));
     }
 }

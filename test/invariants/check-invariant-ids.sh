@@ -3,7 +3,7 @@
 # checked by at least one assertion (its message starts with "[ID]"), and every "[ID]" in the code is in the doc.
 # Code IDs come only from string literals that start with "[ID]"; comments and IDs later in a string are ignored. An
 # assertion message built at runtime must therefore still start with such a literal, e.g.
-# string.concat("[QUE-4] amount changed: ", id) or a variable set to "[PRV-6]".
+# string.concat("[FEE-2] value owed differs for ", name) or a variable set to "[SUP-1]".
 set -euo pipefail
 
 dir="$(cd "$(dirname "$0")" && pwd)"

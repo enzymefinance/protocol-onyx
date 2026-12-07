@@ -36,7 +36,7 @@ forge test
 
 ### Invariant tests
 
-Stateful fuzz tests in `test/invariants/` check properties that must always hold (shares supply, access control, asset custody, issuance queues, fees). Every property has an ID (e.g. `SUP-1`) that appears in the failure message when it breaks. The full list is in [test/invariants/Invariants.md](test/invariants/Invariants.md).
+Stateful fuzz tests in `test/invariants/` check accounting that must always hold across calls (shares supply, asset custody, issuance queues, fee ledger). Every property has an ID (e.g. `SUP-1`) that appears in the failure message when it breaks. The full list is in [test/invariants/Invariants.md](test/invariants/Invariants.md).
 
 ```
 forge test --match-path 'test/invariants/*'

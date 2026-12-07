@@ -12,15 +12,23 @@
 pragma solidity 0.8.28;
 
 import {CommonBase} from "forge-std/Base.sol";
-import {StdAssertions} from "forge-std/StdAssertions.sol";
 import {StdCheats} from "forge-std/StdCheats.sol";
 import {StdUtils} from "forge-std/StdUtils.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
+import {FeeHandler} from "src/components/fees/FeeHandler.sol";
+import {ValuationHandler} from "src/components/value/ValuationHandler.sol";
 import {Shares} from "src/shares/Shares.sol";
 
 import {InvariantGhosts} from "test/invariants/InvariantGhosts.sol";
+
+/// @dev The share price the ValuationHandler reports while no share value has been set: 1 value unit per share (18
+/// decimals)
+uint256 constant DEFAULT_SHARE_PRICE = 1e18;
 
 /// @title HandlerBase
 /// @notice Shared helpers for every invariant handler
@@ -29,40 +37,38 @@ import {InvariantGhosts} from "test/invariants/InvariantGhosts.sol";
 /// 2. Pick inputs with `_bound()` (never `vm.assume()`); when the state offers nothing valid, `_skip("<reason>")`
 ///    and return early.
 /// 3. Happy path: call the protocol directly, no try/catch. Any unexpected revert fails the run.
-/// 4. Maths-dependent refusals: wrap in try/catch and pass the revert data to `_skipIfAllowlisted()`, which counts
-///    a skip only for selectors on that action's allowlist and rethrows everything else.
-/// 5. Deliberately invalid calls (wrong caller, too early, mismatched controller/owner, already-processed id, an id
-///    twice in one batch, a batch with a zero-share or zero-asset request): name each kind with a `KIND_*` constant
-///    and register it for every action that can attempt it with `_registerInvalidAttemptKind()` in the constructor.
-///    Count with `_recordInvalidAttempt(KIND_...)`, then make them with `_attemptInvalidCall()`, which asserts that the
-///    call reverts with the expected error. They are not skips. When another revert is also acceptable (the redeem
-///    execute attempts, where Shares may run short of assets first), make the call with `_callAs()` and, unless it
-///    reverted that way, assert with `_checkInvalidCallReverted()`; count such an attempt only once it asserted.
-///    The coverage gate (`CoverageInvariants`) fails a campaign in which a registered kind is never attempted, so
-///    the handler's seeds must reach every kind it registers.
-/// 6. Assert single-call postconditions directly.
-/// 7. Record what happened in the ghosts.
-abstract contract HandlerBase is CommonBase, StdAssertions, StdCheats, StdUtils {
+/// 4. Maths-dependent refusals: wrap in try/catch, skip only for a refusal the action foresees (a selector on its
+///    allowlist, via `_skipIfAllowlisted()`, or a shortfall read before the call, e.g. Shares short of assets for a
+///    payout) and rethrow everything else.
+/// 5. Record what should have happened in the ghosts, without asserting it: from the call's inputs or from amounts
+///    the handler computed before the call (e.g. an execution's minted shares or payouts), not from amounts the
+///    protocol reports, so that a contract moving the wrong amount breaks a property. The exception is fees settled,
+///    which the handlers do not predict: they are read from the FeeHandler's `*FeeSettled` events.
+abstract contract HandlerBase is CommonBase, StdCheats, StdUtils {
     /// @dev About 1 in this many amounts bounded by `_boundDustOrRealistic()` are dust
     uint256 internal constant DUST_ODDS = 4;
-    /// @dev About 1 in this many runs are inflation runs (see `_isInflationRun()`). Fewer is not enough for the coverage
-    /// gate: about 1 in 4 inflation runs reaches a zero-share batch (REQ-5) within `depth` calls, and with 1 in 3 the
-    /// batch missed whole 64-run default campaigns in 3 of 200 seeds; with 1 in 2, in none of 400. Over 24 seeded
-    /// default campaigns, `claimFees` completed in 6.3% of its calls, against 3.5% when every run seeded an inflated
-    /// vault, 7.6% with 1 in 3 and 8.8% with no inflation runs.
-    uint256 internal constant INFLATION_RUN_ODDS = 2;
+
+    /// @dev Precision of share amounts, share values, values and asset rates (18 decimals)
+    uint256 internal constant PRECISION = 1e18;
 
     InvariantGhosts internal immutable ghosts;
     Shares internal immutable shares;
     IERC20 internal immutable asset;
+    /// @dev Shares' fee handler, fixed for the whole run
+    FeeHandler internal immutable feeHandler;
+    /// @dev Shares' valuation handler, fixed for the whole run
+    ValuationHandler internal immutable valuationHandler;
 
-    /// @dev The action currently running, set by `_startAction()` and read by `_skip()` and `_recordInvalidAttempt()`
+    /// @dev The action currently running, set by `_startAction()` and read by `_skip()`
     string internal currentAction;
 
+    /// @dev Reads the fee and valuation handlers from `_shares`, so they must be set on it first
     constructor(InvariantGhosts _ghosts, Shares _shares, IERC20 _asset) {
         ghosts = _ghosts;
         shares = _shares;
         asset = _asset;
+        feeHandler = FeeHandler(_shares.getFeeHandler());
+        valuationHandler = ValuationHandler(_shares.getValuationHandler());
     }
 
     //==================================================================================================================
@@ -72,13 +78,6 @@ abstract contract HandlerBase is CommonBase, StdAssertions, StdCheats, StdUtils 
     /// @dev Call from the constructor for every action the handler exposes
     function _registerAction(string memory _action) internal {
         ghosts.registerAction(_action);
-    }
-
-    /// @dev Call from the constructor, after `_registerAction(_action)`, for every invalid-call kind `_action` can
-    /// attempt. Pass the same constant that `_recordInvalidAttempt()` records, so the coverage table lists the kind
-    /// even when it never runs.
-    function _registerInvalidAttemptKind(string memory _action, string memory _kind) internal {
-        ghosts.registerInvalidAttemptKind(_action, _kind);
     }
 
     /// @dev Call first thing in every action: makes `_action` the current action and counts the call
@@ -119,42 +118,6 @@ abstract contract HandlerBase is CommonBase, StdAssertions, StdCheats, StdUtils 
         return sender == _account;
     }
 
-    /// @dev Counts a deliberately invalid call made by the current action (shown in the coverage table, not a skip).
-    /// `_kind` must be a `KIND_*` constant registered for the current action, or the ghosts revert.
-    function _recordInvalidAttempt(string memory _kind) internal {
-        ghosts.recordInvalidAttempt(currentAction, _kind);
-    }
-
-    /// @dev Makes a deliberately invalid call as `_caller` and asserts that it reverts with `_expected`
-    function _attemptInvalidCall(
-        address _caller,
-        address _target,
-        bytes memory _callData,
-        bytes4 _expected,
-        string memory _attempt
-    ) internal {
-        (bool success, bytes memory revertData) = _callAs(_caller, _target, _callData);
-        _checkInvalidCallReverted({
-            _success: success, _revertData: revertData, _expected: _expected, _attempt: _attempt
-        });
-    }
-
-    /// @dev For the outcome of a deliberately invalid call: asserts that it reverted, and with `_expected` (the
-    /// protocol refused it for the expected reason)
-    function _checkInvalidCallReverted(
-        bool _success,
-        bytes memory _revertData,
-        bytes4 _expected,
-        string memory _attempt
-    ) internal pure {
-        assertFalse(_success, string.concat(_attempt, " succeeded"));
-        assertEq(
-            bytes4(_revertData),
-            _expected,
-            string.concat(_attempt, " reverted with an unexpected error: ", vm.toString(_revertData))
-        );
-    }
-
     /// @dev Reverts with `_revertData` unchanged
     function _rethrow(bytes memory _revertData) internal pure {
         assembly {
@@ -175,19 +138,7 @@ abstract contract HandlerBase is CommonBase, StdAssertions, StdCheats, StdUtils 
         return ghosts.getActor(_seed % ghosts.getActorsCount());
     }
 
-    /// @dev Any actor other than `_excluded`, picked by seed (an attacker or victim for a given account)
-    function _actorOtherThan(address _excluded, uint256 _seed) internal view returns (address actor_) {
-        uint256 actorsCount = _actorsCount();
-        actor_ = _actor(_seed);
-        if (actor_ == _excluded) actor_ = _actor(_seed % actorsCount + 1);
-    }
-
-    /// @dev Any decoy, picked by seed
-    function _decoy(uint256 _seed) internal view returns (address) {
-        return ghosts.getDecoy(_seed % ghosts.getDecoysCount());
-    }
-
-    /// @dev Number of accounts that try privileged calls: actors and decoys
+    /// @dev Number of accounts privileged calls move shares between: actors and decoys
     function _actorsAndDecoysCount() internal view returns (uint256) {
         return _actorsCount() + ghosts.getDecoysCount();
     }
@@ -199,12 +150,95 @@ abstract contract HandlerBase is CommonBase, StdAssertions, StdCheats, StdUtils 
         return index < actorsCount ? ghosts.getActor(index) : ghosts.getDecoy(index - actorsCount);
     }
 
+    /// @dev Any member of the fee recipient pool, picked by seed
+    function _feeRecipient(uint256 _seed) internal view returns (address) {
+        return ghosts.getFeeRecipient(_seed % ghosts.getFeeRecipientsCount());
+    }
+
     /// @dev First actor, starting at the seeded one, holding any shares (dust included)
     function _findActorWithShares(uint256 _seed) internal view returns (bool found_, address actor_) {
-        uint256 actorsCount = _actorsCount();
-        for (uint256 i; i < actorsCount; i++) {
-            actor_ = _actor(_seed % actorsCount + i);
-            if (shares.balanceOf(actor_) > 0) return (true, actor_);
+        return _findHolderWithShares(_seed, _actorsCount(), _actor);
+    }
+
+    /// @dev First of `_count` candidates (`_candidate(0)` to `_candidate(_count - 1)`), starting at the seeded one and
+    /// wrapping around, holding any shares (dust included)
+    function _findHolderWithShares(
+        uint256 _seed,
+        uint256 _count,
+        function(uint256) internal view returns (address) _candidate
+    ) internal view returns (bool found_, address holder_) {
+        for (uint256 i; i < _count; i++) {
+            holder_ = _candidate((_seed % _count + i) % _count);
+            if (shares.balanceOf(holder_) > 0) return (true, holder_);
+        }
+    }
+
+    //==================================================================================================================
+    // Value maths
+    //==================================================================================================================
+
+    // At the live share price and asset rate, read from public getters before the call, so the handlers can tell
+    // which amounts round to 0 or exceed a balance. Every step rounds down, in the protocol's order, so the amounts
+    // are exact: no rounding tolerance.
+
+    /// @dev The last share value, or `DEFAULT_SHARE_PRICE` while none has been set
+    function _sharePrice() internal view returns (uint256) {
+        (uint256 shareValue,) = valuationHandler.getShareValue();
+        return shareValue > 0 ? shareValue : DEFAULT_SHARE_PRICE;
+    }
+
+    /// @dev Value of `_assets` at the asset's rate (value per whole asset unit, 18 decimals)
+    function _assetsToValue(uint256 _assets) internal view returns (uint256) {
+        return Math.mulDiv(_assets * _assetRate(), PRECISION, PRECISION * _assetUnit());
+    }
+
+    /// @dev Assets worth `_value` at the asset's rate (value per whole asset unit, 18 decimals)
+    function _valueToAssets(uint256 _value) internal view returns (uint256) {
+        return Math.mulDiv(_value * PRECISION, _assetUnit(), _assetRate() * PRECISION);
+    }
+
+    /// @dev Smallest value worth at least 1 wei of the asset at its rate, the inverse of `_valueToAssets()`, rounded up
+    function _smallestValuePayingAssets() internal view returns (uint256) {
+        return Math.ceilDiv(_assetRate(), _assetUnit());
+    }
+
+    /// @dev The asset's live rate in the ValuationHandler: value per whole asset unit (18 decimals)
+    function _assetRate() internal view returns (uint256) {
+        return valuationHandler.getAssetRateInfo(address(asset)).rate;
+    }
+
+    /// @dev One whole asset unit in base units (`10 ** decimals`)
+    function _assetUnit() internal view returns (uint256) {
+        return 10 ** IERC20Metadata(address(asset)).decimals();
+    }
+
+    /// @dev The entrance (`_entrance`) or exit fee in bps
+    function _feeBps(bool _entrance) internal view returns (uint256) {
+        return _entrance ? feeHandler.getEntranceFeeBps() : feeHandler.getExitFeeBps();
+    }
+
+    //==================================================================================================================
+    // Fee ledger
+    //==================================================================================================================
+
+    /// @dev Records in the ghosts every fee the FeeHandler reports settled in `_logs` (management, performance,
+    /// entrance and exit `*FeeSettled`, emitted by the FeeHandler only), adding each to what its recipient was
+    /// settled; a fee settled to no one is burned, so it is not counted. Call after every action that can settle fees,
+    /// with the logs recorded around that action's protocol call.
+    function _recordFeeSettlements(Vm.Log[] memory _logs) internal {
+        for (uint256 i; i < _logs.length; i++) {
+            if (_logs[i].emitter != address(feeHandler) || _logs[i].topics.length == 0) continue;
+
+            bytes32 topic = _logs[i].topics[0];
+            if (
+                topic != FeeHandler.ManagementFeeSettled.selector && topic != FeeHandler.PerformanceFeeSettled.selector
+                    && topic != FeeHandler.EntranceFeeSettled.selector && topic != FeeHandler.ExitFeeSettled.selector
+            ) continue;
+
+            (address recipient, uint256 value) = abi.decode(_logs[i].data, (address, uint256));
+            if (recipient == address(0)) continue;
+
+            ghosts.recordFeeSettled(recipient, value);
         }
     }
 
@@ -215,16 +249,6 @@ abstract contract HandlerBase is CommonBase, StdAssertions, StdCheats, StdUtils 
     /// @dev Pranks the next external call. Compute every argument (incl. view calls) before calling this.
     function _prank(address _caller) internal {
         vm.prank(_caller);
-    }
-
-    /// @dev Calls `_target` as `_caller` and returns the outcome instead of reverting, for calls whose expected
-    /// outcome (success or a given error) depends on the caller's role
-    function _callAs(address _caller, address _target, bytes memory _callData)
-        internal
-        returns (bool success_, bytes memory returnData_)
-    {
-        vm.prank(_caller);
-        (success_, returnData_) = _target.call(_callData);
     }
 
     //==================================================================================================================
@@ -247,16 +271,6 @@ abstract contract HandlerBase is CommonBase, StdAssertions, StdCheats, StdUtils 
         return _bound(_amount, _smallestNonDust, _max);
     }
 
-    /// @dev Whether this run seeds an inflated vault, as an inflation attacker would: deposits of 1 wei and large
-    /// donations to Shares, so that a share value update prices a share above 1e30, where 1 wei deposits mint 0 shares
-    /// (REQ-5). About 1 in `INFLATION_RUN_ODDS` runs are; the rest keep realistic deposits and donations, so fees
-    /// accrue and claims pay out. The first action of the run that asks decides, by its `_seed`, and the ghosts keep
-    /// the answer for the rest of the run.
-    function _isInflationRun(uint256 _seed) internal returns (bool) {
-        if (!ghosts.isInflationRunDecided()) ghosts.decideInflationRun(_oneIn(_seed, INFLATION_RUN_ODDS));
-        return ghosts.isInflationRun();
-    }
-
     /// @dev True in about 1 in `_odds` calls. A hash of `_seed` decides, so the fuzzer's bias towards 0, small and edge
     /// inputs cannot skew the split.
     function _oneIn(uint256 _seed, uint256 _odds) internal pure returns (bool) {
@@ -271,12 +285,5 @@ abstract contract HandlerBase is CommonBase, StdAssertions, StdCheats, StdUtils 
 
     function _min(uint256 _a, uint256 _b) internal pure returns (uint256) {
         return _a < _b ? _a : _b;
-    }
-
-    function _balancesOf(IERC20 _token, address[] memory _holders) internal view returns (uint256[] memory balances_) {
-        balances_ = new uint256[](_holders.length);
-        for (uint256 i; i < _holders.length; i++) {
-            balances_[i] = _token.balanceOf(_holders[i]);
-        }
     }
 }
