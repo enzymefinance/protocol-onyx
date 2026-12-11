@@ -33,9 +33,6 @@ contract PrivilegedCallHandler is HandlerBase {
     string internal constant ACTION_AUTH_TRANSFER_FROM = "privileged authTransferFrom";
     string internal constant ACTION_WITHDRAW_ASSET_TO = "privileged withdrawAssetTo";
 
-    /// @dev Largest share amount a privileged caller mints
-    uint256 internal constant MAX_MINT_SHARES = 1_000_000e18;
-
     /// @dev Where privileged withdrawals send Shares' assets (a tracked holder)
     address internal immutable sink;
 

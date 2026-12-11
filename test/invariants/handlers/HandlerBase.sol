@@ -23,6 +23,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {FeeHandler} from "src/components/fees/FeeHandler.sol";
 import {ValuationHandler} from "src/components/value/ValuationHandler.sol";
 import {Shares} from "src/shares/Shares.sol";
+import {ONE_HUNDRED_PERCENT_BPS} from "src/utils/Constants.sol";
 
 import {InvariantGhosts} from "test/invariants/InvariantGhosts.sol";
 
@@ -39,7 +40,9 @@ uint256 constant DEFAULT_SHARE_PRICE = 1e18;
 /// 3. Happy path: call the protocol directly, no try/catch. Any unexpected revert fails the run.
 /// 4. Maths-dependent refusals: wrap in try/catch, skip only for a refusal the action foresees (a selector on its
 ///    allowlist, via `_skipIfAllowlisted()`, or a shortfall read before the call, e.g. Shares short of assets for a
-///    payout) and rethrow everything else.
+///    payout) and rethrow everything else. A shortfall the action can compute exactly before the call (e.g. a sync
+///    redemption's expected payout against Shares' balance) may instead be skipped before calling, with no
+///    try/catch; anything that then reverts fails the run.
 /// 5. Record what should have happened in the ghosts, without asserting it: from the call's inputs or from amounts
 ///    the handler computed before the call (e.g. an execution's minted shares or payouts), not from amounts the
 ///    protocol reports, so that a contract moving the wrong amount breaks a property. The exception is fees settled,
@@ -50,6 +53,10 @@ abstract contract HandlerBase is CommonBase, StdCheats, StdUtils {
 
     /// @dev Precision of share amounts, share values, values and asset rates (18 decimals)
     uint256 internal constant PRECISION = 1e18;
+
+    /// @dev Largest share amount one privileged mint (`PrivilegedCallHandler`) or one mint handler batch input
+    /// (`MintBurnAdminHandler`) asks for: 1M shares
+    uint256 internal constant MAX_MINT_SHARES = 1_000_000e18;
 
     InvariantGhosts internal immutable ghosts;
     Shares internal immutable shares;
@@ -215,6 +222,59 @@ abstract contract HandlerBase is CommonBase, StdCheats, StdUtils {
     /// @dev The entrance (`_entrance`) or exit fee in bps
     function _feeBps(bool _entrance) internal view returns (uint256) {
         return _entrance ? feeHandler.getEntranceFeeBps() : feeHandler.getExitFeeBps();
+    }
+
+    //==================================================================================================================
+    // Expected amounts
+    //==================================================================================================================
+
+    // Computed with the value maths above (live share price, asset rate and fee bps) from the deposited assets or the
+    // redeemed gross shares, before the protocol call. They tell which amounts round to 0, and they are what the
+    // ghosts record as minted (deposits) or paid out (redemptions), so what the issuance components report or move is
+    // never taken on trust (SUP-2, AST-1). The queues and the sync handlers price alike (the share price from
+    // `getSharePrice()`, `calcSharesAmountForValue()` / `calcValueOfSharesAmount()`, the entrance or exit fee settled
+    // on the gross shares), so one reference serves both paths. Every step rounds down, in the protocol's order, from
+    // the inputs the component reads once per call (a queue once per batch), so the expected amounts are exact: no
+    // rounding tolerance. No component mints fee shares: an entrance or exit fee is settled as value owed (fee
+    // ledger), and only the net shares are minted.
+
+    /// @dev Net shares a deposit of `_assets` mints at the current share price and entrance fee:
+    /// gross = assets in value / share price, net = gross - gross * fee bps / 100%
+    function _expectedNetSharesForDeposit(uint256 _assets) internal view returns (uint256 netShares_) {
+        uint256 grossShares = PRECISION * _assetsToValue(_assets) / _sharePrice();
+        netShares_ = grossShares - grossShares * _feeBps({_entrance: true}) / ONE_HUNDRED_PERCENT_BPS;
+    }
+
+    /// @dev Assets a redemption of `_grossShares` pays out at the current share price and exit fee:
+    /// value of (gross - gross * fee bps / 100%) at the share price, in assets
+    function _expectedAssetsForRedeem(uint256 _grossShares) internal view returns (uint256 assets_) {
+        uint256 netShares = _grossShares - _grossShares * _feeBps({_entrance: false}) / ONE_HUNDRED_PERCENT_BPS;
+        assets_ = _valueToAssets(_sharePrice() * netShares / PRECISION);
+    }
+
+    //==================================================================================================================
+    // Dust thresholds
+    //==================================================================================================================
+
+    // The inverses of the expected amounts: the smallest deposited or redeemed amount whose expected amount is nonzero
+    // at the current share price and fee. Inverting the expected amounts' round-downs, they round up.
+
+    /// @dev Smallest deposit that mints a net share at the current share price, the inverse of
+    /// `_expectedNetSharesForDeposit()`: gross shares reach 1 once the assets are worth `ceil(share price / 1e18)` in
+    /// value. The entrance fee (below 100%) rounds down to 0 on 1 gross share, so it never takes the last one.
+    function _smallestDepositMintingShares() internal view returns (uint256 assets_) {
+        uint256 minValue = Math.ceilDiv(_sharePrice(), PRECISION);
+        assets_ = Math.ceilDiv(minValue * _assetUnit(), _assetRate());
+    }
+
+    /// @dev Smallest redemption (gross shares) that pays out 1 wei of the asset at the current share price and exit
+    /// fee, the inverse of `_expectedAssetsForRedeem()`: the payout reaches 1 once the net shares are worth
+    /// `ceil(asset rate / asset unit)` in value, and net = gross - floor(gross * fee bps / 100%) reaches that many
+    /// shares from the gross amount computed below.
+    function _smallestRedeemPayingAssets() internal view returns (uint256 grossShares_) {
+        uint256 minNetShares = Math.ceilDiv(_smallestValuePayingAssets() * PRECISION, _sharePrice());
+        uint256 keptBps = ONE_HUNDRED_PERCENT_BPS - _feeBps({_entrance: false});
+        grossShares_ = (minNetShares - 1) * ONE_HUNDRED_PERCENT_BPS / keptBps + 1;
     }
 
     //==================================================================================================================

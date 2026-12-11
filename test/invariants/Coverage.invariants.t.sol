@@ -33,9 +33,13 @@ contract CoverageInvariants is InvariantTestBase {
     /// `canCancelTime`, a `transferFrom` after an approval and an execution, a privileged `authTransfer` by a decoy
     /// holding a handler role and shares) misses some runs of `depth` calls by chance. With 56 runs and the default
     /// depth of 100 the gate passed in all of 100 seeded CI-profile and 300 default-profile campaigns on forge 1.10.1,
-    /// and 300 default-profile ones on forge 1.8.3. The rarest action is the redeem execute: on forge 1.8.3 it completed
-    /// at least 5 times (mean 17) per default campaign. A campaign with fewer runs (e.g.
-    /// `FOUNDRY_INVARIANT_RUNS=32`) only prints the table and logs that coverage was not asserted.
+    /// with the sync deposit and redeem, mint handler and burn handler actions included; every action had completed by
+    /// run 11 at the latest (run 4 on the CI profile). The rarest action is still the redeem execute: it completed at
+    /// least 23 times (mean 75) per default campaign and at least 392 times (mean 573) per CI-profile campaign. These
+    /// counts are the printed totals, so they count the calls of runs resumed from a snapshot again. The rarest of the
+    /// new actions is the sync redeem, which completed at least 94 times (mean 200) per default campaign. A campaign
+    /// with fewer runs (e.g. `FOUNDRY_INVARIANT_RUNS=32`) only prints the table and logs that
+    /// coverage was not asserted.
     uint256 internal constant COVERAGE_MIN_CAMPAIGN_RUNS = 56;
 
     /// @dev Separates the skip reasons seen so far, in their campaign-wide list. No reason may hold it.

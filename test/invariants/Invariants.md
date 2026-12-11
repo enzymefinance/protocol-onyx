@@ -11,13 +11,13 @@ To check that this file and the code list the same IDs, run `test/invariants/che
 | ID | Property | Checked in |
 | --- | --- | --- |
 | SUP-1 | Only tracked holders (the actors, the decoys, both queues and the withdrawal sink) hold shares, and their balances sum to the total supply. | [SharesAndIssuance.invariants.t.sol](SharesAndIssuance.invariants.t.sol) · `invariant_totalSupplyEqualsSumOfTrackedBalances` |
-| SUP-2 | The total supply equals the initial supply plus the shares minted minus the shares burned (deposit executions mint the net shares their requests should get, redeem executions burn the requested shares). | [SharesAndIssuance.invariants.t.sol](SharesAndIssuance.invariants.t.sol) · `invariant_supplyIsInitialPlusMintedMinusBurned` |
+| SUP-2 | The total supply equals the initial supply plus the shares minted minus the shares burned (deposit executions mint the net shares their requests should get, redeem executions burn the requested shares, sync deposits mint the net shares they should get, sync redemptions burn the redeemed gross shares, mint handler and burn handler batches mint and burn their inputs). | [SharesAndIssuance.invariants.t.sol](SharesAndIssuance.invariants.t.sol) · `invariant_supplyIsInitialPlusMintedMinusBurned` |
 
 ## Asset custody
 
 | ID | Property | Checked in |
 | --- | --- | --- |
-| AST-1 | The asset balance of Shares equals the assets from executed deposits plus assets sent to it directly, minus the redeem payouts executed requests should get, fee claims and withdrawals. | [SharesAndIssuance.invariants.t.sol](SharesAndIssuance.invariants.t.sol) · `invariant_sharesAssetBalanceIsInMinusOutPlusDonated` |
+| AST-1 | The asset balance of Shares equals the assets from executed deposits and sync deposits plus assets sent to it directly, minus the redeem payouts executed requests and sync redemptions should get, fee claims and withdrawals. | [SharesAndIssuance.invariants.t.sol](SharesAndIssuance.invariants.t.sol) · `invariant_sharesAssetBalanceIsInMinusOutPlusDonated` |
 
 ## Issuance queues
 

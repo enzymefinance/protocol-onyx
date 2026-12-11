@@ -116,11 +116,13 @@ contract InvariantGhosts {
     // Shares supply
     //==================================================================================================================
 
-    /// @dev Total shares that should have been minted through `Shares.mintFor`: the net shares the deposit handler
-    /// expects each executed request to mint, and the amounts privileged mints ask for
+    /// @dev Total shares that should have been minted through `Shares.mintFor`: the net shares the deposit queue
+    /// handler expects each executed request to mint, the amounts privileged mints and mint handler batch inputs ask
+    /// for, and the net shares the sync issuance handler expects each sync deposit to mint
     uint256 public minted;
     /// @dev Total shares that should have been burned through `Shares.burnFor`: the gross shares of executed redeem
-    /// requests, and the amounts privileged burns ask for
+    /// requests, the amounts privileged burns and burn handler batch inputs ask for, and the gross shares of sync
+    /// redemptions
     uint256 public burned;
 
     function recordMint(uint256 _sharesAmount) external {
@@ -135,10 +137,11 @@ contract InvariantGhosts {
     // Shares asset
     //==================================================================================================================
 
-    /// @dev Assets that came into Shares from deposit executions (the executed requests' assets as requested)
+    /// @dev Assets that came into Shares from deposit executions (the executed requests' assets as requested) and sync
+    /// deposits (the assets as deposited)
     uint256 public sharesAssetIn;
-    /// @dev Assets that should have left Shares: the payouts the redeem handler expects, fee claims, and admin and
-    /// privileged withdrawals
+    /// @dev Assets that should have left Shares: the payouts the redeem queue handler expects, fee claims, admin and
+    /// privileged withdrawals, and the payouts the sync issuance handler expects for sync redemptions
     uint256 public sharesAssetOut;
     /// @dev Assets sent straight to Shares outside any flow
     uint256 public sharesAssetDonated;

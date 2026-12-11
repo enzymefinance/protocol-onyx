@@ -27,6 +27,10 @@ import {
 import {ERC7540LikeDepositQueueHarness} from "test/harnesses/ERC7540LikeDepositQueueHarness.sol";
 import {ERC7540LikeRedeemQueueHarness} from "test/harnesses/ERC7540LikeRedeemQueueHarness.sol";
 import {FeeHandlerHarness} from "test/harnesses/FeeHandlerHarness.sol";
+import {SharesBurnHandlerHarness} from "test/harnesses/SharesBurnHandlerHarness.sol";
+import {SharesMintHandlerHarness} from "test/harnesses/SharesMintHandlerHarness.sol";
+import {SyncDepositHandlerHarness} from "test/harnesses/SyncDepositHandlerHarness.sol";
+import {SyncRedeemHandlerHarness} from "test/harnesses/SyncRedeemHandlerHarness.sol";
 import {ValuationHandlerHarness} from "test/harnesses/ValuationHandlerHarness.sol";
 import {MockERC20} from "test/mocks/MockERC20.sol";
 import {TestHelpers} from "test/utils/TestHelpers.sol";
@@ -35,20 +39,29 @@ import {InvariantGhosts} from "test/invariants/InvariantGhosts.sol";
 import {AdminHandler} from "test/invariants/handlers/AdminHandler.sol";
 import {DepositQueueHandler} from "test/invariants/handlers/DepositQueueHandler.sol";
 import {FeeAdminHandler} from "test/invariants/handlers/FeeAdminHandler.sol";
+import {MintBurnAdminHandler} from "test/invariants/handlers/MintBurnAdminHandler.sol";
 import {PrivilegedCallHandler} from "test/invariants/handlers/PrivilegedCallHandler.sol";
 import {RedeemQueueHandler} from "test/invariants/handlers/RedeemQueueHandler.sol";
 import {SharesHandler} from "test/invariants/handlers/SharesHandler.sol";
+import {SyncIssuanceHandler} from "test/invariants/handlers/SyncIssuanceHandler.sol";
 import {ValuationAdminHandler} from "test/invariants/handlers/ValuationAdminHandler.sol";
 
 /// @title InvariantTestBase
 /// @notice Deploys and wires one realistic vault, the ghosts and the handlers, and targets only the handlers
-/// @dev Wiring mirrors the queue unit tests. Fixed for the whole run: the 6-decimal asset, 4 actors, 3 decoys (each
+/// @dev The deposit and redeem queues are wired as in the queue unit tests; the mint and burn handlers and the sync
+/// deposit and redeem handlers are each wired in a setup step of their own (see below). Fixed for the whole run: the
+/// 6-decimal asset, 4 actors, 3 decoys (each
 /// holding fixed handler roles), a pool of 3 fee recipients, and both continuous flat-rate fee trackers (management and
 /// performance), which stay wired to the FeeHandler and are never swapped or disabled, so dynamic fees settle on every
 /// share value update. Each run starts with zero supply, the asset at a manual 1e18 rate that never expires, the
 /// management fee at 2% and the performance fee at 20% (no hurdle), each owed to a pool member, and no entrance or
 /// exit fee; handlers may change the rate and the fee settings. `afterInvariant()` prints the run's call/skip table
 /// and logs the fuzzed time; the campaign-wide coverage gate lives in `CoverageInvariants`.
+/// Issuance components besides both queues, all registered on Shares and fixed for the whole run: a mint handler (a
+/// deposit handler) and a burn handler (a redeem handler), with no hooks, which only the admin calls, to mint and burn
+/// share batches for actors and decoys (`_deployMintAndBurnHandlers()`); and a sync deposit handler and a sync redeem
+/// handler on the vault's asset, with share price staleness checks disabled and no depositor allowlist
+/// (`_deploySyncIssuance()`). Actors approve both the deposit queue and the sync deposit handler for the asset.
 abstract contract InvariantTestBase is TestHelpers {
     uint256 internal constant ACTORS_COUNT = 4;
     uint256 internal constant DECOYS_COUNT = 3;
@@ -79,15 +92,25 @@ abstract contract InvariantTestBase is TestHelpers {
     ContinuousFlatRatePerformanceFeeTrackerHarness internal performanceFeeTracker;
     ERC7540LikeDepositQueueHarness internal depositQueue;
     ERC7540LikeRedeemQueueHarness internal redeemQueue;
+    /// @dev A deposit handler the admin mints share batches through; no pre-mint hook
+    SharesMintHandlerHarness internal mintHandler;
+    /// @dev A redeem handler the admin burns share batches through; no pre-burn hook
+    SharesBurnHandlerHarness internal burnHandler;
+    /// @dev A deposit handler actors deposit the asset through for shares at once; no depositor allowlist
+    SyncDepositHandlerHarness internal syncDepositHandler;
+    /// @dev A redeem handler actors redeem shares through for the asset at once
+    SyncRedeemHandlerHarness internal syncRedeemHandler;
 
     // Suite
     InvariantGhosts internal ghosts;
     AdminHandler internal adminHandler;
     DepositQueueHandler internal depositQueueHandler;
     FeeAdminHandler internal feeAdminHandler;
+    MintBurnAdminHandler internal mintBurnAdminHandler;
     PrivilegedCallHandler internal privilegedCallHandler;
     RedeemQueueHandler internal redeemQueueHandler;
     SharesHandler internal sharesHandler;
+    SyncIssuanceHandler internal syncIssuanceHandler;
     ValuationAdminHandler internal valuationAdminHandler;
 
     uint256 internal initialSupply;
@@ -148,6 +171,37 @@ abstract contract InvariantTestBase is TestHelpers {
         vm.stopPrank();
 
         tracker.init(address(shares));
+
+        _deployMintAndBurnHandlers();
+        _deploySyncIssuance();
+    }
+
+    /// @dev The mint handler and the burn handler, registered on Shares as a deposit handler and a redeem handler,
+    /// with no pre-mint or pre-burn hook; only the admin calls them
+    function _deployMintAndBurnHandlers() internal virtual {
+        mintHandler = new SharesMintHandlerHarness(address(shares));
+        burnHandler = new SharesBurnHandlerHarness(address(shares));
+
+        vm.startPrank(admin);
+        shares.addDepositHandler(address(mintHandler));
+        shares.addRedeemHandler(address(burnHandler));
+        vm.stopPrank();
+    }
+
+    /// @dev The sync deposit and redeem handlers on the vault's asset, registered on Shares, with share price
+    /// staleness checks disabled; the depositor allowlist stays unset (any depositor)
+    function _deploySyncIssuance() internal virtual {
+        syncDepositHandler = new SyncDepositHandlerHarness(address(shares));
+        syncRedeemHandler = new SyncRedeemHandlerHarness(address(shares));
+        syncDepositHandler.init(address(asset));
+        syncRedeemHandler.init(address(asset));
+
+        vm.startPrank(admin);
+        shares.addDepositHandler(address(syncDepositHandler));
+        shares.addRedeemHandler(address(syncRedeemHandler));
+        syncDepositHandler.setMaxSharePriceStaleness(type(uint24).max);
+        syncRedeemHandler.setMaxSharePriceStaleness(type(uint24).max);
+        vm.stopPrank();
     }
 
     function _setUpActorsAndHolders() internal virtual {
@@ -156,8 +210,10 @@ abstract contract InvariantTestBase is TestHelpers {
             ghosts.addActor(actor);
 
             asset.mintTo(actor, ACTOR_INITIAL_ASSETS);
-            vm.prank(actor);
+            vm.startPrank(actor);
             asset.approve(address(depositQueue), type(uint256).max);
+            asset.approve(address(syncDepositHandler), type(uint256).max);
+            vm.stopPrank();
         }
 
         for (uint256 i; i < DECOYS_COUNT; i++) {
@@ -229,6 +285,21 @@ abstract contract InvariantTestBase is TestHelpers {
             new PrivilegedCallHandler({_ghosts: ghosts, _shares: shares, _asset: asset, _sink: sink});
         valuationAdminHandler =
             new ValuationAdminHandler({_ghosts: ghosts, _shares: shares, _asset: asset, _admin: admin});
+        mintBurnAdminHandler = new MintBurnAdminHandler({
+            _ghosts: ghosts,
+            _shares: shares,
+            _asset: asset,
+            _mintHandler: mintHandler,
+            _burnHandler: burnHandler,
+            _admin: admin
+        });
+        syncIssuanceHandler = new SyncIssuanceHandler({
+            _ghosts: ghosts,
+            _shares: shares,
+            _asset: asset,
+            _syncDepositHandler: syncDepositHandler,
+            _syncRedeemHandler: syncRedeemHandler
+        });
     }
 
     function _targetHandlers() internal virtual {
@@ -282,6 +353,16 @@ abstract contract InvariantTestBase is TestHelpers {
         valuationAdminSelectors[0] = ValuationAdminHandler.setAssetRate.selector;
         valuationAdminSelectors[1] = ValuationAdminHandler.updateShareValue.selector;
         _targetHandler(address(valuationAdminHandler), valuationAdminSelectors);
+
+        bytes4[] memory mintBurnAdminSelectors = new bytes4[](2);
+        mintBurnAdminSelectors[0] = MintBurnAdminHandler.mint.selector;
+        mintBurnAdminSelectors[1] = MintBurnAdminHandler.burn.selector;
+        _targetHandler(address(mintBurnAdminHandler), mintBurnAdminSelectors);
+
+        bytes4[] memory syncIssuanceSelectors = new bytes4[](2);
+        syncIssuanceSelectors[0] = SyncIssuanceHandler.syncDeposit.selector;
+        syncIssuanceSelectors[1] = SyncIssuanceHandler.syncRedeem.selector;
+        _targetHandler(address(syncIssuanceHandler), syncIssuanceSelectors);
     }
 
     function _excludeNonHandlers() internal virtual {
@@ -295,6 +376,10 @@ abstract contract InvariantTestBase is TestHelpers {
         excludeContract(address(performanceFeeTracker));
         excludeContract(address(depositQueue));
         excludeContract(address(redeemQueue));
+        excludeContract(address(mintHandler));
+        excludeContract(address(burnHandler));
+        excludeContract(address(syncDepositHandler));
+        excludeContract(address(syncRedeemHandler));
     }
 
     function _targetHandler(address _handler, bytes4[] memory _selectors) internal {

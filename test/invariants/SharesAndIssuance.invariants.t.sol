@@ -15,7 +15,7 @@ import {InvariantGhosts} from "test/invariants/InvariantGhosts.sol";
 import {InvariantTestBase} from "test/invariants/InvariantTestBase.sol";
 
 /// @title SharesAndIssuanceInvariants
-/// @notice Shares and issuance queue invariants, checked after every handler call
+/// @notice Shares supply, Shares' asset custody and issuance queue invariants, checked after every handler call
 /// @dev `[XXX-n]` in assertion messages are property IDs from test/invariants/Invariants.md. One `invariant_*` per
 /// property, each naming its ID in its NatSpec; forge checks them all after every call of one shared campaign.
 contract SharesAndIssuanceInvariants is InvariantTestBase {
@@ -50,9 +50,9 @@ contract SharesAndIssuanceInvariants is InvariantTestBase {
     // Shares asset custody
     //==================================================================================================================
 
-    /// @notice AST-1: Shares' asset balance equals every asset that came in from deposit executions, minus every asset
-    /// that should have left (expected redeem payouts, fee claims, admin and privileged withdrawals), plus the assets
-    /// donated straight to Shares
+    /// @notice AST-1: Shares' asset balance equals every asset that came in from deposit executions and sync deposits,
+    /// minus every asset that should have left (expected redeem payouts of executions and sync redemptions, fee claims,
+    /// admin and privileged withdrawals), plus the assets donated straight to Shares
     function invariant_sharesAssetBalanceIsInMinusOutPlusDonated() public view {
         assertEq(
             asset.balanceOf(address(shares)),
