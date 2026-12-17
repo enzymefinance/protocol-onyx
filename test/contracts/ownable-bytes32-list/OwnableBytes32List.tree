@@ -1,0 +1,14 @@
+OwnableBytes32ListTest
+├── When calling init
+│   ├── Given the contract is already initialized
+│   │   └── It should revert with {InvalidInitialization}.
+│   └── Given the contract is not initialized
+│       ├── When the owner is the zero address
+│       │   └── It should revert with {OwnableInvalidOwner}.
+│       └── When the owner is not the zero address
+│           └── It should set the owner.
+└── When calling isAuth
+    ├── When the account is not the owner
+    │   └── It should return false.
+    └── When the account is the owner
+        └── It should return true.

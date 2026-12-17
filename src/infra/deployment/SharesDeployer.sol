@@ -43,6 +43,7 @@ import {ValuationHandler} from "src/components/value/ValuationHandler.sol";
 import {AccountERC20Tracker} from "src/components/value/position-trackers/AccountERC20Tracker.sol";
 import {AddressListBase} from "src/infra/lists/address-list/AddressListBase.sol";
 import {OwnableAddressList} from "src/infra/lists/address-list/OwnableAddressList.sol";
+import {IBytes32List} from "src/infra/lists/bytes32-list/IBytes32List.sol";
 import {Shares} from "src/shares/Shares.sol";
 
 /// @title SharesDeployer Contract
@@ -54,8 +55,11 @@ import {Shares} from "src/shares/Shares.sol";
 ///
 /// Automations: each `DeployConfig.automations` entry gets its own `CreWorkflowConsumer` and its own
 /// `LimitedAccessLimitedCallForwarder`. The forwarder is made a Shares admin, the consumer is its only user, and the
-/// configured call permissions are added to it. The consumer's workflow ID is never set here: the automation stays
-/// inert until the vault owner (or an admin) authorizes a workflow via `CreWorkflowConsumer.setAllowedWorkflowId()`.
+/// configured call permissions are added to it. The consumer's workflow ID list is either an existing list from the
+/// config (e.g. Enzyme's per-chain list; Enzyme-managed) or a fresh, empty Shares-owned list (client-controlled). No
+/// workflow ID is added here: a consumer on a fresh list stays inert until the vault's admins add a workflow ID to it.
+/// No call permission may target an automation's consumer, forwarder or Shares-owned list, since every forwarder is
+/// a Shares admin.
 contract SharesDeployer {
     using SafeERC20 for IERC20;
 
@@ -77,6 +81,7 @@ contract SharesDeployer {
         address redeemQueueFactory;
         address sharesOwnedAddressListFactory;
         address ownableAddressListFactory;
+        address sharesOwnedBytes32ListFactory;
         address addressListsSharesTransferValidatorFactory;
         address sharesMintHandlerFactory;
         address sharesBurnHandlerFactory;
@@ -283,9 +288,21 @@ contract SharesDeployer {
         bytes4 selector;
     }
 
+    /// @dev Where an automation's workflow ID list comes from. The consumer's list is fixed at deployment; whoever is
+    /// auth on it decides which workflow IDs the consumer accepts.
+    /// `External`: use the list at `AutomationConfig.workflowIdList` (e.g. Enzyme's per-chain list; Enzyme-managed).
+    /// `SharesOwned`: deploy a fresh, empty Shares-owned list for the vault (client-controlled).
+    enum WorkflowIdListSource {
+        External,
+        SharesOwned
+    }
+
     struct AutomationConfig {
         /// @dev The CRE workflow name, as encoded in report metadata
         bytes10 workflowName;
+        WorkflowIdListSource workflowIdListSource;
+        /// @dev Required when `workflowIdListSource == External`; must be zero otherwise
+        address workflowIdList;
         /// @dev May be empty; call permissions can be added later by the vault owner or an admin
         CallPermission[] calls;
     }
@@ -385,6 +402,7 @@ contract SharesDeployer {
     address public immutable REDEEM_QUEUE_FACTORY;
     address public immutable SHARES_OWNED_ADDRESS_LIST_FACTORY;
     address public immutable OWNABLE_ADDRESS_LIST_FACTORY;
+    address public immutable SHARES_OWNED_BYTES32_LIST_FACTORY;
     address public immutable ADDRESS_LISTS_SHARES_TRANSFER_VALIDATOR_FACTORY;
     address public immutable SHARES_MINT_HANDLER_FACTORY;
     address public immutable SHARES_BURN_HANDLER_FACTORY;
@@ -433,6 +451,8 @@ contract SharesDeployer {
     error SharesDeployer__CallTargetNotDeployed();
     error SharesDeployer__CallTargetHandlerIndexOutOfBounds();
     error SharesDeployer__ExternalCallTargetCannotBeZero();
+    error SharesDeployer__CallTargetNotAllowed();
+    error SharesDeployer__InvalidWorkflowIdList();
 
     //==================================================================================================================
     // Constructor
@@ -452,6 +472,7 @@ contract SharesDeployer {
         REDEEM_QUEUE_FACTORY = _factories.redeemQueueFactory;
         SHARES_OWNED_ADDRESS_LIST_FACTORY = _factories.sharesOwnedAddressListFactory;
         OWNABLE_ADDRESS_LIST_FACTORY = _factories.ownableAddressListFactory;
+        SHARES_OWNED_BYTES32_LIST_FACTORY = _factories.sharesOwnedBytes32ListFactory;
         ADDRESS_LISTS_SHARES_TRANSFER_VALIDATOR_FACTORY = _factories.addressListsSharesTransferValidatorFactory;
         SHARES_MINT_HANDLER_FACTORY = _factories.sharesMintHandlerFactory;
         SHARES_BURN_HANDLER_FACTORY = _factories.sharesBurnHandlerFactory;
@@ -589,6 +610,13 @@ contract SharesDeployer {
 
         for (uint256 i; i < automations.length; i++) {
             require(automations[i].workflowName != bytes10(0), SharesDeployer__WorkflowNameCannotBeZero());
+
+            // External lists must be set; Shares-owned lists are deployed here, so must be unset
+            require(
+                (automations[i].workflowIdListSource == WorkflowIdListSource.External)
+                    == (automations[i].workflowIdList != address(0)),
+                SharesDeployer__InvalidWorkflowIdList()
+            );
 
             CallPermission[] calldata calls = automations[i].calls;
             for (uint256 j; j < calls.length; j++) {
@@ -1239,35 +1267,84 @@ contract SharesDeployer {
     //==================================================================================================================
 
     /// @dev Must run after every call target is deployed and while this contract still owns Shares.
-    /// Leaves each consumer's workflow ID unset (see contract-level NatSpec).
+    /// Adds no workflow ID to any list (see contract-level NatSpec).
     function __deployAutomations(Deployed memory _d, DeployConfig calldata _cfg)
         internal
         returns (DeployedAutomation[] memory automations_)
     {
         AutomationConfig[] calldata cfgs = _cfg.automations;
         automations_ = new DeployedAutomation[](cfgs.length);
+        // Zero for automations whose list is external
+        address[] memory sharesOwnedLists = new address[](cfgs.length);
 
         for (uint256 i; i < cfgs.length; i++) {
             LimitedAccessLimitedCallForwarder forwarder = LimitedAccessLimitedCallForwarder(
                 ComponentBeaconFactory(LIMITED_ACCESS_LIMITED_CALL_FORWARDER_FACTORY).deployProxy(_d.shares, "")
             );
-            // `init` is unprotected, so it must run atomically with proxy deployment
-            address consumer = ComponentBeaconFactory(CRE_WORKFLOW_CONSUMER_FACTORY)
-                .deployProxy(_d.shares, abi.encodeCall(CreWorkflowConsumer.init, (cfgs[i].workflowName, forwarder)));
 
-            forwarder.addUser(consumer);
-
-            CallPermission[] calldata calls = cfgs[i].calls;
-            for (uint256 j; j < calls.length; j++) {
-                forwarder.addCall(__resolveCallTarget(_d, calls[j]), calls[j].selector);
+            address workflowIdList;
+            if (cfgs[i].workflowIdListSource == WorkflowIdListSource.SharesOwned) {
+                workflowIdList = ComponentBeaconFactory(SHARES_OWNED_BYTES32_LIST_FACTORY).deployProxy(_d.shares, "");
+                sharesOwnedLists[i] = workflowIdList;
+            } else {
+                workflowIdList = cfgs[i].workflowIdList;
             }
 
+            // `init` is unprotected, so it must run atomically with proxy deployment
+            address consumer = ComponentBeaconFactory(CRE_WORKFLOW_CONSUMER_FACTORY)
+                .deployProxy(
+                    _d.shares,
+                    abi.encodeCall(
+                        CreWorkflowConsumer.init, (cfgs[i].workflowName, forwarder, IBytes32List(workflowIdList))
+                    )
+                );
+
+            forwarder.addUser(consumer);
             Shares(_d.shares).addAdmin(address(forwarder));
 
             automations_[i] = DeployedAutomation({
                 creWorkflowConsumer: consumer, limitedAccessLimitedCallForwarder: address(forwarder)
             });
         }
+
+        // Call permissions are added once every automation contract exists, so each target can be checked against
+        // all of them
+        for (uint256 i; i < cfgs.length; i++) {
+            LimitedAccessLimitedCallForwarder forwarder =
+                LimitedAccessLimitedCallForwarder(automations_[i].limitedAccessLimitedCallForwarder);
+
+            CallPermission[] calldata calls = cfgs[i].calls;
+            for (uint256 j; j < calls.length; j++) {
+                address target = __resolveCallTarget(_d, calls[j]);
+                require(
+                    !__isAutomationContract(target, automations_, sharesOwnedLists),
+                    SharesDeployer__CallTargetNotAllowed()
+                );
+
+                forwarder.addCall(target, calls[j].selector);
+            }
+        }
+    }
+
+    /// @dev True if `_target` is a consumer, forwarder or Shares-owned workflow ID list of any automation in this
+    /// deployment. Every forwarder is a Shares admin, so letting one call any of these would let a workflow manage
+    /// workflow authorization or call permissions.
+    /// `_sharesOwnedLists` entries are zero for external lists; that never matches, since resolved call targets are
+    /// never zero.
+    function __isAutomationContract(
+        address _target,
+        DeployedAutomation[] memory _automations,
+        address[] memory _sharesOwnedLists
+    ) internal pure returns (bool) {
+        for (uint256 i; i < _automations.length; i++) {
+            if (
+                _target == _automations[i].creWorkflowConsumer
+                    || _target == _automations[i].limitedAccessLimitedCallForwarder || _target == _sharesOwnedLists[i]
+            ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// @dev Caller must have already validated the inputs via `__validateCallPermission`.

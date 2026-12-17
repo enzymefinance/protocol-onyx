@@ -1,0 +1,32 @@
+Bytes32ListBaseTest
+├── When calling addToList
+│   ├── When the caller is not auth
+│   │   └── It should revert with {Bytes32List__Unauthorized}.
+│   └── When the caller is auth
+│       ├── Given an item is already in the list
+│       │   └── It should revert with {Bytes32List__AddToList__ItemAlreadyInList}.
+│       ├── When the items contain a duplicate
+│       │   └── It should revert with {Bytes32List__AddToList__ItemAlreadyInList}.
+│       ├── When the items are empty
+│       │   └── It should not emit any event.
+│       └── Given no item is in the list
+│           ├── It should add every item to the list.
+│           └── It should emit an {ItemAdded} event for each item.
+├── When calling removeFromList
+│   ├── When the caller is not auth
+│   │   └── It should revert with {Bytes32List__Unauthorized}.
+│   └── When the caller is auth
+│       ├── Given an item is not in the list
+│       │   └── It should revert with {Bytes32List__RemoveFromList__ItemNotInList}.
+│       ├── When the items contain a duplicate
+│       │   └── It should revert with {Bytes32List__RemoveFromList__ItemNotInList}.
+│       ├── When the items are empty
+│       │   └── It should not emit any event.
+│       └── Given every item is in the list
+│           ├── It should remove every item from the list.
+│           └── It should emit an {ItemRemoved} event for each item.
+└── When calling isInList
+    ├── Given the item is not in the list
+    │   └── It should return false.
+    └── Given the item is in the list
+        └── It should return true.

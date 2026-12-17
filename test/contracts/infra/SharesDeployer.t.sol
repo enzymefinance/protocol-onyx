@@ -57,6 +57,7 @@ import {ERC7540LikeRedeemQueue} from "src/components/issuance/redeem-handlers/ER
 import {SyncRedeemHandler} from "src/components/issuance/redeem-handlers/SyncRedeemHandler.sol";
 import {SharesBurnHandler} from "src/components/issuance/redeem-handlers/SharesBurnHandler.sol";
 import {SharesOwnedAddressList} from "src/components/lists/SharesOwnedAddressList.sol";
+import {SharesOwnedBytes32List} from "src/components/lists/SharesOwnedBytes32List.sol";
 import {LimitedAccessLimitedCallForwarder} from "src/components/roles/LimitedAccessLimitedCallForwarder.sol";
 import {OpenAccessLimitedCallForwarder} from "src/components/roles/OpenAccessLimitedCallForwarder.sol";
 import {
@@ -94,6 +95,7 @@ contract SharesDeployerTest is TestHelpers {
     ComponentBeaconFactory redeemQueueFactory;
     ComponentBeaconFactory sharesOwnedAddressListFactory;
     BeaconFactory ownableAddressListFactory;
+    ComponentBeaconFactory sharesOwnedBytes32ListFactory;
     ComponentBeaconFactory addressListsSharesTransferValidatorFactory;
     ComponentBeaconFactory sharesMintHandlerFactory;
     ComponentBeaconFactory sharesBurnHandlerFactory;
@@ -157,6 +159,7 @@ contract SharesDeployerTest is TestHelpers {
         redeemQueueFactory = new ComponentBeaconFactory(address(global));
         sharesOwnedAddressListFactory = new ComponentBeaconFactory(address(global));
         ownableAddressListFactory = new BeaconFactory(address(global));
+        sharesOwnedBytes32ListFactory = new ComponentBeaconFactory(address(global));
         addressListsSharesTransferValidatorFactory = new ComponentBeaconFactory(address(global));
         sharesMintHandlerFactory = new ComponentBeaconFactory(address(global));
         sharesBurnHandlerFactory = new ComponentBeaconFactory(address(global));
@@ -185,6 +188,7 @@ contract SharesDeployerTest is TestHelpers {
         redeemQueueFactory.setImplementation(address(new ERC7540LikeRedeemQueue()));
         sharesOwnedAddressListFactory.setImplementation(address(new SharesOwnedAddressList()));
         ownableAddressListFactory.setImplementation(address(new OwnableAddressList()));
+        sharesOwnedBytes32ListFactory.setImplementation(address(new SharesOwnedBytes32List()));
         addressListsSharesTransferValidatorFactory.setImplementation(address(new AddressListsSharesTransferValidator()));
         sharesMintHandlerFactory.setImplementation(address(new SharesMintHandler()));
         sharesBurnHandlerFactory.setImplementation(address(new SharesBurnHandler()));
@@ -232,6 +236,7 @@ contract SharesDeployerTest is TestHelpers {
             redeemQueueFactory: address(redeemQueueFactory),
             sharesOwnedAddressListFactory: address(sharesOwnedAddressListFactory),
             ownableAddressListFactory: address(ownableAddressListFactory),
+            sharesOwnedBytes32ListFactory: address(sharesOwnedBytes32ListFactory),
             addressListsSharesTransferValidatorFactory: address(addressListsSharesTransferValidatorFactory),
             sharesMintHandlerFactory: address(sharesMintHandlerFactory),
             sharesBurnHandlerFactory: address(sharesBurnHandlerFactory),
@@ -1992,7 +1997,6 @@ contract SharesDeployerTest is TestHelpers {
         assertTrue(forwarder.canCall(d.valuationHandler, UPDATE_SHARE_VALUE_SELECTOR), "cannot call updateShareValue");
         assertEq(address(consumer.getLimitedAccessLimitedCallForwarder()), address(forwarder), "consumer forwarder");
         assertEq(consumer.getAllowedWorkflowName(), NAV_WORKFLOW_NAME, "workflow name");
-        assertEq(consumer.getAllowedWorkflowId(), bytes32(0), "workflow id must be unset");
 
         OpenAccessLimitedCallForwarder.Call[] memory calls = new OpenAccessLimitedCallForwarder.Call[](1);
         calls[0] = OpenAccessLimitedCallForwarder.Call({
@@ -2002,8 +2006,15 @@ contract SharesDeployerTest is TestHelpers {
         });
         bytes32 workflowId = keccak256("navWorkflowId");
         bytes memory metadata = abi.encodePacked(workflowId, NAV_WORKFLOW_NAME, workflowOwner);
-        bytes memory report =
-            abi.encode(CreWorkflowConsumer.Report({nonce: 1, expiresAt: block.timestamp + 1, calls: calls}));
+        bytes memory report = abi.encode(
+            CreWorkflowConsumer.Report({
+                nonce: 1,
+                expiresAt: block.timestamp + 1,
+                chainId: block.chainid,
+                consumer: address(consumer),
+                calls: calls
+            })
+        );
 
         // Inert until the client authorizes the workflow
         vm.expectRevert(CreWorkflowConsumer.CreWorkflowConsumer__OnReport__InvalidWorkflowId.selector);
@@ -2012,7 +2023,9 @@ contract SharesDeployerTest is TestHelpers {
 
         vm.startPrank(deployerWallet);
         shares.acceptOwnership();
-        consumer.setAllowedWorkflowId(workflowId);
+        bytes32[] memory workflowIds = new bytes32[](1);
+        workflowIds[0] = workflowId;
+        SharesOwnedBytes32List(address(consumer.getWorkflowIdList())).addToList(workflowIds);
         vm.stopPrank();
 
         __sendReport(consumer, NAV_WORKFLOW_NAME, workflowId, calls);
@@ -2045,7 +2058,9 @@ contract SharesDeployerTest is TestHelpers {
         bytes32 workflowId = keccak256("moveAssetsWorkflowId");
         vm.startPrank(deployerWallet);
         shares.acceptOwnership();
-        consumer.setAllowedWorkflowId(workflowId);
+        bytes32[] memory workflowIds = new bytes32[](1);
+        workflowIds[0] = workflowId;
+        SharesOwnedBytes32List(address(consumer.getWorkflowIdList())).addToList(workflowIds);
         vm.stopPrank();
 
         uint256 amount = 500e6;
@@ -2330,7 +2345,12 @@ contract SharesDeployerTest is TestHelpers {
         pure
         returns (SharesDeployer.AutomationConfig memory)
     {
-        return SharesDeployer.AutomationConfig({workflowName: _workflowName, calls: _calls});
+        return SharesDeployer.AutomationConfig({
+            workflowName: _workflowName,
+            workflowIdListSource: SharesDeployer.WorkflowIdListSource.SharesOwned,
+            workflowIdList: address(0),
+            calls: _calls
+        });
     }
 
     function __sendReport(
@@ -2340,8 +2360,15 @@ contract SharesDeployerTest is TestHelpers {
         OpenAccessLimitedCallForwarder.Call[] memory _calls
     ) internal {
         bytes memory metadata = abi.encodePacked(_workflowId, _workflowName, workflowOwner);
-        bytes memory report =
-            abi.encode(CreWorkflowConsumer.Report({nonce: 1, expiresAt: block.timestamp + 1, calls: _calls}));
+        bytes memory report = abi.encode(
+            CreWorkflowConsumer.Report({
+                nonce: 1,
+                expiresAt: block.timestamp + 1,
+                chainId: block.chainid,
+                consumer: address(_consumer),
+                calls: _calls
+            })
+        );
 
         vm.prank(keystoneForwarder);
         _consumer.onReport(metadata, report);

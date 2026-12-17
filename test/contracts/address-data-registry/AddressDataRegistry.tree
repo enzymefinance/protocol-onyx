@@ -1,0 +1,64 @@
+AddressDataRegistryTest
+├── When deploying
+│   └── It should disable initializers on the implementation.
+├── When calling init
+│   ├── Given the contract is already initialized
+│   │   └── It should revert with {InvalidInitialization}.
+│   └── Given the contract is not initialized
+│       └── It should set the owner.
+├── When calling setData
+│   ├── When the caller is not the owner
+│   │   └── It should revert with {OwnableUnauthorizedAccount}.
+│   └── When the caller is the owner
+│       ├── When the account is the zero address
+│       │   └── It should revert with {AddressDataRegistry__SetData__AccountCannotBeZero}.
+│       └── When the account is not the zero address
+│           ├── When the data is empty
+│           │   └── It should revert with {AddressDataRegistry__SetData__DataCannotBeEmpty}.
+│           └── When the data is not empty
+│               ├── Given the account is not registered
+│               │   ├── It should add the account.
+│               │   ├── It should increment the entries count.
+│               │   ├── It should store the data.
+│               │   └── It should emit a {DataSet} event.
+│               └── Given the account is already registered
+│                   ├── It should not change the entries count.
+│                   ├── It should replace the data.
+│                   └── It should emit a {DataSet} event.
+├── When calling removeData
+│   ├── When the caller is not the owner
+│   │   └── It should revert with {OwnableUnauthorizedAccount}.
+│   └── When the caller is the owner
+│       ├── Given the account is not registered
+│       │   └── It should revert with {AddressDataRegistry__EntryNotFound}.
+│       └── Given the account is registered
+│           ├── It should remove the account.
+│           ├── It should decrement the entries count.
+│           ├── It should delete the data.
+│           └── It should emit a {DataRemoved} event.
+├── When calling getEntries
+│   ├── Given there are no entries
+│   │   └── It should return an empty array.
+│   └── Given there are entries
+│       └── It should return every entry in set order.
+├── When calling getEntriesPage
+│   ├── When the offset is at or beyond the entries count
+│   │   └── It should return an empty array.
+│   └── When the offset is below the entries count
+│       ├── When the limit is zero
+│       │   └── It should return an empty array.
+│       ├── When the offset plus limit is within the entries count
+│       │   └── It should return limit entries starting at the offset.
+│       ├── When the offset plus limit exceeds the entries count
+│       │   └── It should return the entries from the offset to the end.
+│       ├── When the limit is the max uint256
+│       │   └── It should not overflow and return the entries from the offset to the end.
+│       └── When reading every page in sequence
+│           └── It should match the result of getEntries.
+├── When calling getEntriesCount
+│   └── It should return the number of registered accounts.
+└── When calling getData
+    ├── Given the account is not registered
+    │   └── It should return empty data.
+    └── Given the account is registered
+        └── It should return the data.

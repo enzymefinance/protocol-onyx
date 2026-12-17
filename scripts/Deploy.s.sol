@@ -22,7 +22,9 @@ import {AccountERC20Tracker} from "src/components/value/position-trackers/Accoun
 import {LimitedAccessLimitedCallForwarder} from "src/components/roles/LimitedAccessLimitedCallForwarder.sol";
 import {CreWorkflowConsumer} from "src/components/automations/chainlink-cre/CreWorkflowConsumer.sol";
 import {SharesOwnedAddressList} from "src/components/lists/SharesOwnedAddressList.sol";
+import {SharesOwnedBytes32List} from "src/components/lists/SharesOwnedBytes32List.sol";
 import {OwnableAddressList} from "src/infra/lists/address-list/OwnableAddressList.sol";
+import {OwnableBytes32List} from "src/infra/lists/bytes32-list/OwnableBytes32List.sol";
 import {SyncDepositHandler} from "src/components/issuance/deposit-handlers/SyncDepositHandler.sol";
 import {SyncRedeemHandler} from "src/components/issuance/redeem-handlers/SyncRedeemHandler.sol";
 import {SharesMintHandler} from "src/components/issuance/deposit-handlers/SharesMintHandler.sol";
@@ -85,6 +87,7 @@ import {
     ChainlinkAceSharesBurnHandlerPreBurnExtractor
 } from "src/components/issuance/hooks/chainlink-ace/extractors/ChainlinkAceSharesBurnHandlerPreBurnExtractor.sol";
 import {SharesDeployer} from "src/infra/deployment/SharesDeployer.sol";
+import {AddressDataRegistry} from "src/infra/registries/AddressDataRegistry.sol";
 
 /// @notice Deploys core Onyx protocol contracts to a target network
 ///         and writes their addresses to `deployments/${chainid}.json` for front-end consumption.
@@ -96,6 +99,7 @@ contract DeployProtocol is Script {
         Global global;
         BeaconFactory sharesBeaconFactory;
         BeaconFactory ownableAddressListFactory;
+        BeaconFactory ownableBytes32ListFactory;
         ComponentBeaconFactory feeHandlerBeaconFactory;
         ComponentBeaconFactory continuousFlatRateManagementFeeTrackerBeaconFactory;
         ComponentBeaconFactory continuousFlatRatePerformanceFeeTrackerBeaconFactory;
@@ -107,6 +111,7 @@ contract DeployProtocol is Script {
         ComponentBeaconFactory limitedAccessLimitedCallForwarderFactory;
         ComponentBeaconFactory creWorkflowConsumerFactory;
         ComponentBeaconFactory sharesOwnedAddressListFactory;
+        ComponentBeaconFactory sharesOwnedBytes32ListFactory;
         ComponentBeaconFactory syncDepositHandlerFactory;
         ComponentBeaconFactory syncRedeemHandlerFactory;
         ComponentBeaconFactory sharesMintHandlerFactory;
@@ -134,6 +139,8 @@ contract DeployProtocol is Script {
         CreWorkflowConsumer creWorkflowConsumer;
         SharesOwnedAddressList sharesOwnedAddressList;
         OwnableAddressList ownableAddressList;
+        SharesOwnedBytes32List sharesOwnedBytes32List;
+        OwnableBytes32List ownableBytes32List;
         SyncDepositHandler syncDepositHandler;
         SyncRedeemHandler syncRedeemHandler;
         SharesMintHandler sharesMintHandler;
@@ -160,6 +167,10 @@ contract DeployProtocol is Script {
         ChainlinkAceSharesBurnHandlerPreBurnExtractor chainlinkAceBurnPreBurnExtractor;
         ChainlinkAceSharesTransferExtractor chainlinkAceSharesTransferExtractor;
         SharesDeployer sharesDeployer;
+        AddressDataRegistry addressDataRegistry;
+        BeaconFactory addressDataRegistryFactory;
+        address addressDataRegistryProxy;
+        address navWorkflowIdList;
     }
 
     Addrs internal addrs;
@@ -183,6 +194,7 @@ contract DeployProtocol is Script {
          * -------------------------------------------------------------------*/
         addrs.sharesBeaconFactory = new BeaconFactory(address(addrs.globalProxy));
         addrs.ownableAddressListFactory = new BeaconFactory(address(addrs.globalProxy));
+        addrs.ownableBytes32ListFactory = new BeaconFactory(address(addrs.globalProxy));
         // Create specialized beacon factories for each component type
         addrs.feeHandlerBeaconFactory = new ComponentBeaconFactory(address(addrs.globalProxy));
         addrs.continuousFlatRateManagementFeeTrackerBeaconFactory =
@@ -201,6 +213,7 @@ contract DeployProtocol is Script {
             addrs.creWorkflowConsumerFactory = new ComponentBeaconFactory(address(addrs.globalProxy));
         }
         addrs.sharesOwnedAddressListFactory = new ComponentBeaconFactory(address(addrs.globalProxy));
+        addrs.sharesOwnedBytes32ListFactory = new ComponentBeaconFactory(address(addrs.globalProxy));
         addrs.syncDepositHandlerFactory = new ComponentBeaconFactory(address(addrs.globalProxy));
         addrs.syncRedeemHandlerFactory = new ComponentBeaconFactory(address(addrs.globalProxy));
         addrs.sharesMintHandlerFactory = new ComponentBeaconFactory(address(addrs.globalProxy));
@@ -238,6 +251,8 @@ contract DeployProtocol is Script {
         }
         addrs.sharesOwnedAddressList = new SharesOwnedAddressList();
         addrs.ownableAddressList = new OwnableAddressList();
+        addrs.sharesOwnedBytes32List = new SharesOwnedBytes32List();
+        addrs.ownableBytes32List = new OwnableBytes32List();
         addrs.syncDepositHandler = new SyncDepositHandler();
         addrs.syncRedeemHandler = new SyncRedeemHandler();
         addrs.sharesMintHandler = new SharesMintHandler();
@@ -297,6 +312,8 @@ contract DeployProtocol is Script {
         }
         addrs.sharesOwnedAddressListFactory.setImplementation(address(addrs.sharesOwnedAddressList));
         addrs.ownableAddressListFactory.setImplementation(address(addrs.ownableAddressList));
+        addrs.sharesOwnedBytes32ListFactory.setImplementation(address(addrs.sharesOwnedBytes32List));
+        addrs.ownableBytes32ListFactory.setImplementation(address(addrs.ownableBytes32List));
         addrs.syncDepositHandlerFactory.setImplementation(address(addrs.syncDepositHandler));
         addrs.syncRedeemHandlerFactory.setImplementation(address(addrs.syncRedeemHandler));
         addrs.sharesMintHandlerFactory.setImplementation(address(addrs.sharesMintHandler));
@@ -338,6 +355,7 @@ contract DeployProtocol is Script {
                 redeemQueueFactory: address(addrs.erc7540LikeRedeemQueueBeaconFactory),
                 sharesOwnedAddressListFactory: address(addrs.sharesOwnedAddressListFactory),
                 ownableAddressListFactory: address(addrs.ownableAddressListFactory),
+                sharesOwnedBytes32ListFactory: address(addrs.sharesOwnedBytes32ListFactory),
                 addressListsSharesTransferValidatorFactory: address(addrs.addressListsSharesTransferValidatorFactory),
                 sharesMintHandlerFactory: address(addrs.sharesMintHandlerFactory),
                 sharesBurnHandlerFactory: address(addrs.sharesBurnHandlerFactory),
@@ -366,6 +384,25 @@ contract DeployProtocol is Script {
                 creWorkflowConsumerFactory: address(addrs.creWorkflowConsumerFactory)
             })
         );
+
+        /* ---------------------------------------------------------------------
+         * Address data registry (home chain only)
+         * -------------------------------------------------------------------*/
+        if (__isRegistryHomeChain()) {
+            addrs.addressDataRegistry = new AddressDataRegistry();
+            addrs.addressDataRegistryFactory = new BeaconFactory(address(addrs.globalProxy));
+            addrs.addressDataRegistryFactory.setImplementation(address(addrs.addressDataRegistry));
+            addrs.addressDataRegistryProxy = addrs.addressDataRegistryFactory
+                .deployProxy(abi.encodeCall(AddressDataRegistry.init, (ENZYME_DEVELOPERS)));
+        }
+
+        /* ---------------------------------------------------------------------
+         * Enzyme's NAV workflow ID list (chains with a Chainlink Keystone forwarder)
+         * -------------------------------------------------------------------*/
+        if (isChainlinkKeystoneForwarderAvailable) {
+            addrs.navWorkflowIdList = addrs.ownableBytes32ListFactory
+                .deployProxy(abi.encodeCall(OwnableBytes32List.init, (ENZYME_DEVELOPERS)));
+        }
 
         vm.stopBroadcast();
 
@@ -398,6 +435,8 @@ contract DeployProtocol is Script {
         );
         vm.serializeAddress(key, "SharesOwnedAddressListFactory", address(addrs.sharesOwnedAddressListFactory));
         vm.serializeAddress(key, "OwnableAddressListFactory", address(addrs.ownableAddressListFactory));
+        vm.serializeAddress(key, "SharesOwnedBytes32ListFactory", address(addrs.sharesOwnedBytes32ListFactory));
+        vm.serializeAddress(key, "OwnableBytes32ListFactory", address(addrs.ownableBytes32ListFactory));
         vm.serializeAddress(key, "SyncDepositHandlerFactory", address(addrs.syncDepositHandlerFactory));
         vm.serializeAddress(key, "SyncRedeemHandlerFactory", address(addrs.syncRedeemHandlerFactory));
         vm.serializeAddress(key, "SharesMintHandlerFactory", address(addrs.sharesMintHandlerFactory));
@@ -466,6 +505,8 @@ contract DeployProtocol is Script {
         );
         vm.serializeAddress(key, "SharesOwnedAddressListLib", address(addrs.sharesOwnedAddressList));
         vm.serializeAddress(key, "OwnableAddressListLib", address(addrs.ownableAddressList));
+        vm.serializeAddress(key, "SharesOwnedBytes32ListLib", address(addrs.sharesOwnedBytes32List));
+        vm.serializeAddress(key, "OwnableBytes32ListLib", address(addrs.ownableBytes32List));
         vm.serializeAddress(key, "SyncDepositHandlerLib", address(addrs.syncDepositHandler));
         vm.serializeAddress(key, "SyncRedeemHandlerLib", address(addrs.syncRedeemHandler));
         vm.serializeAddress(key, "SharesMintHandlerLib", address(addrs.sharesMintHandler));
@@ -553,12 +594,21 @@ contract DeployProtocol is Script {
         );
         vm.serializeAddress(key, "CreWorkflowConsumerFactory", address(addrs.creWorkflowConsumerFactory));
         vm.serializeAddress(key, "CreWorkflowConsumerLib", address(addrs.creWorkflowConsumer));
+        vm.serializeAddress(key, "AddressDataRegistryFactory", address(addrs.addressDataRegistryFactory));
+        vm.serializeAddress(key, "AddressDataRegistryProxy", addrs.addressDataRegistryProxy);
+        vm.serializeAddress(key, "AddressDataRegistryLib", address(addrs.addressDataRegistry));
+        vm.serializeAddress(key, "NavWorkflowIdList", addrs.navWorkflowIdList);
         string memory json = vm.serializeAddress(key, "SharesDeployer", address(addrs.sharesDeployer));
 
         vm.createDir("./deploy", true);
         string memory path = string.concat("./deploy/", vm.toString(block.chainid), ".json");
         vm.writeJson(json, path);
         console2.log("Deployment artifacts written to", path);
+    }
+
+    /// @dev The chains that host the AddressDataRegistry: Ethereum (mainnet) and Ethereum Sepolia (testnet)
+    function __isRegistryHomeChain() private view returns (bool) {
+        return block.chainid == 1 || block.chainid == 11155111;
     }
 
     function __getChainlinkKeystoneForwarder() private view returns (address) {

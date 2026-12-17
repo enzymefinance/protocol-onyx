@@ -1,0 +1,8 @@
+SharesOwnedBytes32ListTest
+└── When calling isAuth
+    ├── When the account is neither a Shares admin nor the Shares owner
+    │   └── It should return false.
+    ├── When the account is the Shares owner
+    │   └── It should return true.
+    └── When the account is a Shares admin
+        └── It should return true.

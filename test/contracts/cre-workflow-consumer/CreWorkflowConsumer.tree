@@ -1,0 +1,62 @@
+CreWorkflowConsumerTest
+├── When deploying
+│   ├── It should set the CHAINLINK_KEYSTONE_FORWARDER.
+│   └── It should set the ALLOWED_WORKFLOW_OWNER.
+├── When calling init
+│   ├── Given the contract is already initialized
+│   │   └── It should revert with {CreWorkflowConsumer__Init__AlreadyInitialized}.
+│   └── Given the contract is not initialized
+│       ├── When the forwarder is the zero address
+│       │   └── It should revert with {CreWorkflowConsumer__Init__EmptyLimitedAccessLimitedCallForwarder}.
+│       └── When the forwarder is not the zero address
+│           ├── When the workflow ID list is the zero address
+│           │   └── It should revert with {CreWorkflowConsumer__Init__EmptyWorkflowIdList}.
+│           └── When the workflow ID list is not the zero address
+│               ├── It should set the allowed workflow name.
+│               ├── It should set the forwarder.
+│               ├── It should set the workflow ID list.
+│               ├── It should emit a {WorkflowIdListSet} event.
+│               ├── It should emit an {AllowedWorkflowNameSet} event.
+│               └── It should emit a {LimitedAccessLimitedCallForwarderSet} event.
+├── When calling onReport
+│   ├── When the caller is not the Chainlink keystone forwarder
+│   │   └── It should revert with {CreWorkflowConsumer__OnReport__InvalidOnReportSender}.
+│   └── When the caller is the Chainlink keystone forwarder
+│       ├── Given the workflow ID is not in the workflow ID list
+│       │   └── It should revert with {CreWorkflowConsumer__OnReport__InvalidWorkflowId}.
+│       └── Given the workflow ID is in the workflow ID list
+│           ├── When the workflow name is not the allowed workflow name
+│           │   └── It should revert with {CreWorkflowConsumer__OnReport__InvalidWorkflowName}.
+│           └── When the workflow name is the allowed workflow name
+│               ├── When the workflow owner is not the allowed workflow owner
+│               │   └── It should revert with {CreWorkflowConsumer__OnReport__InvalidWorkflowOwner}.
+│               └── When the workflow owner is the allowed workflow owner
+│                   ├── When the report chain ID is not the current chain ID
+│                   │   └── It should revert with {CreWorkflowConsumer__OnReport__InvalidChainId}.
+│                   └── When the report chain ID is the current chain ID
+│                       ├── When the report consumer is not this contract
+│                       │   └── It should revert with {CreWorkflowConsumer__OnReport__InvalidConsumer}.
+│                       └── When the report consumer is this contract
+│                           ├── When the report is expired
+│                           │   └── It should revert with {CreWorkflowConsumer__OnReport__ReportExpired}.
+│                           └── When the report is not expired
+│                               ├── When the nonce is not the last nonce plus one
+│                               │   └── It should revert with {CreWorkflowConsumer__OnReport__InvalidNonce}.
+│                               └── When the nonce is the last nonce plus one
+│                                   ├── When the block timestamp equals expiresAt
+│                                   │   └── It should accept the report.
+│                                   ├── It should set the last nonce.
+│                                   ├── It should emit a {LastNonceSet} event.
+│                                   └── It should execute the calls via the forwarder.
+├── When calling supportsInterface
+│   ├── When the interface ID is IReceiver
+│   │   └── It should return true.
+│   ├── When the interface ID is IERC165
+│   │   └── It should return true.
+│   └── When the interface ID is unsupported
+│       └── It should return false.
+└── When calling isAllowedWorkflowId
+    ├── Given the workflow ID is not in the workflow ID list
+    │   └── It should return false.
+    └── Given the workflow ID is in the workflow ID list
+        └── It should return true.
